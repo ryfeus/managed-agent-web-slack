@@ -37,6 +37,8 @@ The durable P0 path completes without provider SSE or preview transport. OpenAPP
 
 Application-owned custom tools also pass native result admission. The [synthetic policy demos](docs/policy-demos.md) show persisted restrictions, exact-call human review and email redaction before simulated publication. Web starter buttons prefill prompts without sending them.
 
+The [Acme customer Doc example](examples/acme-customer-doc/README.md) routes a Google Doc read through the thread owner and posts the summary as the Slack bot. Its tests exercise audience narrowing and exact-call review for actions taken as the owner.
+
 Try the [standalone support-triage example](examples/support-triage/README.md) with
 `npm run example:support-triage`: mocked ticket/log/issue tools, real native secret
 masking and history-dependent review, without CMA or cloud credentials.

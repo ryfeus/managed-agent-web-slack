@@ -1,0 +1,58 @@
+[identity]
+version = 1
+[[identity.tool]]
+name = "t"
+candidates = ["member", "service"]
+on_missing = "deny"
+
+[externals]
+timeout_ms = 5000
+max_body_bytes = 65536
+
+[policy]
+version = 2
+[policy.deployment]
+dispatch = "enforced"
+starting_label = { audience = ["public"] }
+provider_run_tools = []
+context_control = false
+confined_results = ["host/cma-custom/read"]
+
+[[policy.tool]]
+name = "host/cma-custom/t(_as:member)"
+delta = {}
+[[policy.tool]]
+name = "host/cma-custom/t(_as:service)"
+requires = { attention = ["service-write"] }
+delta = {}
+[[policy.tool]]
+name = "host/cma-custom/read(_as:service)"
+tags = ["contact"]
+delta = { audience = ["internal"] }
+
+[[policy.authority]]
+name = "user"
+hint = "Review execution as the workspace service account."
+permits = { attention = ["service-write"] }
+[externals.authorities.user]
+builtin = "hitl"
+
+[[policy.sanitizer]]
+name = "redact"
+tags = ["contact"]
+on = ["tool_output"]
+permits = { audience = { from = ["internal"], to = ["public"] } }
+[externals.sanitizers.redact]
+builtin = "redact-email"
+
+[[policy.annotator]]
+name = "deny-undeclared"
+ranks = []
+audiences = []
+marks = ["blocked"]
+effects = []
+[[policy.tool]]
+name = "*"
+annotator = "deny-undeclared"
+[externals.annotators.deny-undeclared]
+command = ["@openappa-cma", "--annotate-blocked"]

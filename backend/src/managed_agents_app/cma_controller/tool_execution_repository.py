@@ -24,20 +24,57 @@ class ToolExecutionRepository:
                 (task_id, event_id),
             ).fetchone()
 
+    def member_read_evidence(self, context_id: str, event_ids: list[str]) -> dict[str, dict[str, Any]]:
+        with connect(self.repository.config, self.repository.role) as conn:
+            rows = conn.execute(
+                "SELECT e.cma_event_id, e.call_digest, e.admitted_result_digest, p.display_name "
+                "FROM cma_tool_executions e JOIN cma_tasks t ON t.task_id = e.task_id "
+                "JOIN agent_threads a ON a.context_id = t.context_id "
+                "JOIN execution_connections x ON x.connection_id = e.connection_id "
+                "AND x.principal_id = a.principal_id "
+                "JOIN principals p ON p.principal_id = a.principal_id "
+                "WHERE t.context_id = %s AND e.cma_event_id = ANY(%s) AND e.state = 'resolved' "
+                "AND e.execute_as = 'member' AND x.kind = 'member' AND x.toolkit = 'googledocs' "
+                "AND e.control_code IS NULL AND e.execution_attempted_at IS NOT NULL",
+                (context_id, event_ids),
+            ).fetchall()
+            return {str(row["cma_event_id"]): row for row in rows}
+
     def prepare(
-        self, context_id: str, task_id: str, event_id: str, claim: str, digest: str, code: str | None
+        self,
+        context_id: str,
+        task_id: str,
+        event_id: str,
+        claim: str,
+        digest: str,
+        code: str | None,
+        execute_as: str | None = None,
+        connection_id: str | None = None,
     ) -> dict[str, Any]:
         invocation = str(uuid.uuid5(uuid.NAMESPACE_URL, f"custom-tool:{task_id}:{event_id}"))
         with connect(self.repository.config, self.repository.role) as conn:
             conn.execute(
                 "INSERT INTO cma_tool_executions "
-                "(invocation_id, task_id, cma_event_id, call_digest, state, result_object_key, control_code) "
-                "SELECT %s, %s, %s, %s, 'pending', %s, %s FROM cma_contexts c "
+                "(invocation_id, task_id, cma_event_id, call_digest, state, result_object_key, "
+                "control_code, execute_as, connection_id) "
+                "SELECT %s, %s, %s, %s, 'pending', %s, %s, %s, %s FROM cma_contexts c "
                 "JOIN cma_tasks t ON t.task_id = c.active_task_id "
                 "WHERE c.context_id = %s AND t.task_id = %s AND t.internal_state <> 'terminal' "
                 "AND c.scheduler_claim_id = %s AND c.scheduler_lease_expires_at > CURRENT_TIMESTAMP "
                 "ON CONFLICT (task_id, cma_event_id) DO NOTHING",
-                (invocation, task_id, event_id, digest, str(uuid.uuid4()), code, context_id, task_id, claim),
+                (
+                    invocation,
+                    task_id,
+                    event_id,
+                    digest,
+                    str(uuid.uuid4()),
+                    code,
+                    execute_as,
+                    connection_id,
+                    context_id,
+                    task_id,
+                    claim,
+                ),
             )
         row = self.get(task_id, event_id)
         if row and row["call_digest"] != digest:
@@ -47,6 +84,7 @@ class ToolExecutionRepository:
             with connect(self.repository.config, self.repository.role) as conn:
                 conn.execute(
                     "UPDATE cma_tool_executions e SET call_digest = %s, control_code = %s, "
+                    "execute_as = %s, connection_id = %s, "
                     "updated_at = CURRENT_TIMESTAMP WHERE e.invocation_id = %s AND e.state = 'pending' "
                     "AND e.authorization_object_key IS NULL AND e.execution_attempted_at IS NULL "
                     "AND EXISTS (SELECT 1 FROM cma_input_requests r "
@@ -56,7 +94,7 @@ class ToolExecutionRepository:
                     "AND c.active_task_id = t.task_id AND t.internal_state <> 'terminal' "
                     "AND t.cancel_requested_at IS NULL AND c.context_id = %s AND c.scheduler_claim_id = %s "
                     "AND c.scheduler_lease_expires_at > CURRENT_TIMESTAMP FOR UPDATE OF r, t, c)",
-                    (digest, code, invocation, context_id, claim),
+                    (digest, code, execute_as, connection_id, invocation, context_id, claim),
                 )
             row = self.get(task_id, event_id)
         if row is None or row["call_digest"] != digest:

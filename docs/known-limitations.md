@@ -2,6 +2,7 @@
 
 These are behavior gaps, not permissions to disable tests. Keep focused regression cases enabled and distinguish deterministic local evidence from live-provider acceptance.
 
+- **Acme audience.** The configured Slack channel represents the intended readers of the customer Doc. Membership and document sharing can change independently. The policy governs tool calls and does not filter the assistant’s replies. Verify both audiences before enabling the [example](../examples/acme-customer-doc/README.md).
 - **MCP client coverage.** The [SDK harness](mcp-setup.md#acceptance-and-rollback) exercises OAuth and the seven tools. Native Claude Code, Codex, Cowork and ChatGPT interoperability still needs verification. Reviews and clarification require the owner to open the Web app.
 
 - **Standalone narrowing remedy:** the production CMA adapter does not select a plain native `Accept` offer for audience narrowing. The [support-triage example](../examples/support-triage/README.md) accepts that remedy only for its mocked ticket read in an isolated native runner; its policy cannot simply replace the application's default policy. This local example supplies no live ticketing integration or CMA/Slack acceptance evidence.

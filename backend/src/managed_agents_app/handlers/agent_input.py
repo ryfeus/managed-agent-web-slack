@@ -181,11 +181,23 @@ async def _message(runtime: Runtime, detail: SlackMessageReceived) -> None:
         thread_id = str(thread["thread_id"])
         _work_started(runtime, detail)
         runtime.faults.hit("before_agent_send", detail.slack_event_id)
+        text = detail.text
+        demo = config.acme_demo
+        if (
+            demo
+            and detail.team_id == demo.team_id
+            and detail.channel_id == demo.channel_id
+            and thread.get("initial_policy_digest") == demo.binding()
+        ):
+            text = (
+                f"Acme rollout document ID: {demo.document_id}\n"
+                f"Private account channel ID: {demo.channel_id}\n\n{text}"
+            )
         async with application_control_plane(runtime) as service:
             task = await service.send_turn(
                 thread_id,
                 f"slack:event:{detail.team_id}:{detail.slack_event_id}",
-                detail.text,
+                text,
             )
         runtime.faults.hit("after_agent_send", detail.slack_event_id)
         _projection(runtime, detail, str(binding["binding_id"]), thread_id, task.id)

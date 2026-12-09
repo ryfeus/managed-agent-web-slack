@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import uuid
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from managed_agents_app.cma_controller.custom_tools import CustomToolRegistry, default_custom_tools
+from managed_agents_app.cma_controller.custom_tools import (
+    CustomToolRegistry,
+    InvalidToolCall,
+    default_custom_tools,
+)
 from managed_agents_app.cma_controller.pending_input import PendingInputStore
 from managed_agents_app.cma_controller.preview import PreviewHint, PreviewTrigger
 from managed_agents_app.cma_controller.provider import CmaProvider, DefinitiveProviderError
@@ -18,9 +23,10 @@ from managed_agents_app.cma_controller.runtime_repository import (
     ControllerRuntimeRepository,
     LostSchedulerClaim,
 )
-from managed_agents_app.cma_controller.tool_execution import ToolExecutionRunner
+from managed_agents_app.cma_controller.tool_execution import ToolExecutionRunner, call_digest
 from managed_agents_app.cma_controller.trigger import SchedulerTrigger
 from managed_agents_app.observability import emit
+from managed_agents_app.policy.identity import rule_for
 from managed_agents_app.policy.models import (
     HumanReview,
     PolicyError,
@@ -388,7 +394,6 @@ class CmaScheduler:
                         self.repository.add_input_request(
                             approval_request_id(task_id, event_id), task_id, event_id, context_id, claim
                         )
-                        self.custom_tools.prepare(context_id, task_id, claim, source)
                 if not await self._evaluate_policy(context_id, task_id, claim, by_id):
                     self._set_waiting_state(context_id, task_id, claim)
                     return
@@ -423,6 +428,29 @@ class CmaScheduler:
             a2a_state="INPUT_REQUIRED" if human_pending else "WORKING",
         )
 
+    async def _granted_identities(
+        self, policy_text: str | None, source: dict[str, Any], remaining: float
+    ) -> tuple[str, ...] | None:
+        if policy_text is None:
+            return None
+        try:
+            tool, _ = self.custom_tools.registry.prepare(source.get("name"), source.get("input"))
+        except InvalidToolCall:
+            # prepare records the host validation error for delivery to CMA.
+            return None
+        rule = rule_for(policy_text, tool.name)
+        if not tool.toolkit or rule is None or rule.select != "granted":
+            return None
+        selector = getattr(self.policy_engine, "granted_identities", None)
+        if selector is None:
+            raise PolicyError("policy-identity-grants-unavailable")
+        timeout = min(remaining, self.repository.config.openappa_timeout_seconds)
+        async with asyncio.timeout(timeout):
+            granted: tuple[str, ...] = await selector(
+                policy_text, tool.name, source["input"], rule.candidates, timeout
+            )
+        return granted
+
     async def _evaluate_policy(
         self, context_id: str, task_id: str, claim: str, by_id: dict[str, dict[str, Any]]
     ) -> bool:
@@ -450,8 +478,6 @@ class CmaScheduler:
             if task is None or task.get("cancel_requested_at"):
                 return False
             remaining = self._remaining(context_id)
-            if remaining <= 1:
-                return True
             source = by_id.get(str(row["cma_event_id"]))
             fields = {
                 "context_id": context_id,
@@ -461,13 +487,39 @@ class CmaScheduler:
             }
             try:
                 execution = None
+                read_policy = getattr(self.policy_engine, "read_policy", None)
+                binding = self.repository.thread_policy_binding(context_id, current["creation_message_id"])
+                if binding:
+                    demo = self.repository.config.acme_demo
+                    policy_text = demo.policy() if demo else None
+                    if policy_text is None or hashlib.sha256(policy_text.encode()).hexdigest() != binding:
+                        raise PolicyError("policy-version-changed")
+                else:
+                    policy_text = read_policy() if read_policy is not None else None
+                if (
+                    policy_text is not None
+                    and current.get("policy_digest")
+                    and hashlib.sha256(policy_text.encode()).hexdigest() != current["policy_digest"]
+                ):
+                    raise PolicyError("policy-version-changed")
                 if source and source.get("type") == "agent.custom_tool_use":
-                    execution = self.custom_tools.prepare(context_id, task_id, claim, source)
+                    execution = self.custom_tools.executions.get(task_id, str(source["id"]))
+                    if execution is None or execution["call_digest"] != call_digest(source):
+                        granted = await self._granted_identities(policy_text, source, remaining)
+                        execution = self.custom_tools.prepare(
+                            context_id, task_id, claim, source, policy_text=policy_text, granted=granted
+                        )
+                        if granted is not None:
+                            remaining = self._remaining(context_id)
+                    if remaining <= 1:
+                        return True
                     if execution.get("control_code"):
                         self.repository.record_policy_decision(
                             context_id, task_id, claim, str(row["request_id"]), "deny"
                         )
                         continue
+                if remaining <= 1:
+                    return True
                 if self.policy_engine is None:
                     raise PolicyError()
                 if not source or not isinstance(source.get("name"), str):
@@ -498,6 +550,8 @@ class CmaScheduler:
                     name,
                     arguments,
                     state=PolicyState.from_context(current),
+                    execute_as=execution.get("execute_as") if execution is not None else None,
+                    policy_text=policy_text,
                 )
                 fields.update(tool_name=name, tool_kind=kind)
                 logger.info("policy_tool_call_started", extra=fields)
@@ -518,7 +572,15 @@ class CmaScheduler:
                         raise PolicyError("policy-invalid-response")
                     if decision.review.fingerprint != row.get("review_digest"):
                         key = str(uuid.uuid4())
-                        self.pending_input.put(key, decision.review.description)
+                        description = decision.review.description
+                        if execution is not None and execution.get("execute_as"):
+                            label = (
+                                "Thread owner account"
+                                if execution["execute_as"] == "member"
+                                else "Workspace service account"
+                            )
+                            description = f"Execution identity: {label}.\n\n{description}"
+                        self.pending_input.put(key, description)
                         # A failed/ambiguous publication leaves only an orphan object,
                         # cleaned by the existing sweep, never a reusable consent.
                         self.repository.record_human_review(
@@ -779,7 +841,7 @@ class CmaScheduler:
                 self.repository.add_input_request(
                     approval_request_id(task_id, event_id), task_id, event_id, context_id, claim
                 )
-                self.custom_tools.prepare(context_id, task_id, claim, source)
+                self.custom_tools.prepare(context_id, task_id, claim, source, cancelled=True)
         interrupt_index = next((i for i, e in enumerate(relevant) if e.get("type") == "user.interrupt"), None)
         if interrupt_index is not None:
             idle = _latest_status(relevant[interrupt_index + 1 :])

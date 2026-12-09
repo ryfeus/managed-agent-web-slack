@@ -50,6 +50,22 @@ tools:
       required: [audience, text]
       additionalProperties: false
   - type: custom
+    name: googledocs_get_document
+    description: Read a Google Doc shared with the thread owner. Its admitted text can narrow the audience for later posts.
+    input_schema: {"additionalProperties": false, "properties": {"document_id": {"pattern": "^[A-Za-z0-9_-]{1,256}$", "title": "Document Id", "type": "string"}}, "required": ["document_id"], "type": "object"}
+  - type: custom
+    name: googledocs_insert_text
+    description: Append text at the end of the owner’s Google Doc after review.
+    input_schema: {"additionalProperties": false, "properties": {"document_id": {"pattern": "^[A-Za-z0-9_-]{1,256}$", "title": "Document Id", "type": "string"}, "text": {"maxLength": 12000, "minLength": 1, "title": "Text", "type": "string"}}, "required": ["document_id", "text"], "type": "object"}
+  - type: custom
+    name: slackbot_send_message
+    description: Post as the workspace bot. Pass a Slack channel ID. The host adds document attribution.
+    input_schema: {"additionalProperties": false, "properties": {"channel": {"pattern": "^[CG][A-Z0-9]{2,31}$", "title": "Channel", "type": "string"}, "text": {"maxLength": 3000, "minLength": 1, "title": "Text", "type": "string"}}, "required": ["channel", "text"], "type": "object"}
+  - type: custom
+    name: slack_send_message
+    description: Post as the thread owner after review. Pass a Slack channel ID. Use only when the user requests their own identity.
+    input_schema: {"additionalProperties": false, "properties": {"channel": {"pattern": "^[CG][A-Z0-9]{2,31}$", "title": "Channel", "type": "string"}, "text": {"maxLength": 3000, "minLength": 1, "title": "Text", "type": "string"}}, "required": ["channel", "text"], "type": "object"}
+  - type: custom
     name: ask_user
     description: >-
       Ask the user a clarification question when essential information is missing.

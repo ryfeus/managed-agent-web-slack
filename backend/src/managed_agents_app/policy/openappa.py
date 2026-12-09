@@ -8,6 +8,7 @@ import json
 import re
 import tempfile
 import uuid
+from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
@@ -37,6 +38,66 @@ class OpenAppaPolicyEngine:
         self.policy_path = policy_path
         self.custom_tools = custom_tools
         self.snapshots = snapshots
+
+    def read_policy(self) -> str:
+        try:
+            return Path(self.policy_path).read_text()
+        except OSError as error:
+            raise PolicyError() from error
+
+    async def granted_identities(
+        self,
+        policy: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+        candidates: Sequence[str],
+        timeout: float,
+    ) -> tuple[str, ...]:
+        returncode, stdout = await self._invoke(
+            {
+                "version": 1,
+                "policy": policy,
+                "tool_name": tool_name,
+                "arguments": arguments,
+                "candidates": list(candidates),
+            },
+            timeout,
+            "--select-identity",
+            response_limit=4096,
+        )
+        if returncode:
+            raise PolicyError("policy-runtime-failure")
+
+        def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            fields = dict(pairs)
+            if len(fields) != len(pairs):
+                raise ValueError("Duplicate selector response field")
+            return fields
+
+        try:
+            response = json.loads(stdout, object_pairs_hook=unique_fields)
+            if (
+                not isinstance(response, dict)
+                or type(response.get("version")) is not int
+                or response["version"] != 1
+            ):
+                raise ValueError("Invalid selector version")
+            if set(response) == {"version", "error"}:
+                codes = {
+                    "invalid_request": "policy-invalid-request",
+                    "invalid_policy": "policy-invalid-policy",
+                }
+                raise PolicyError(codes[response["error"]])
+            granted = response.get("granted")
+            if (
+                set(response) != {"version", "granted"}
+                or not isinstance(granted, list)
+                or granted != [kind for kind in candidates if kind in granted]
+            ):
+                raise ValueError("Invalid grant list")
+            return tuple(granted)
+        except (ValueError, KeyError, TypeError, RecursionError) as error:
+            raise PolicyError("policy-invalid-response") from error
 
     async def evaluate_tool_call(self, request: ToolPolicyRequest, timeout: float) -> ToolPolicyDecision:
         return await self._call(request, timeout)
@@ -74,10 +135,7 @@ class OpenAppaPolicyEngine:
         review: HumanReview | None = None,
         ruling: Literal["allow", "deny"] | None = None,
     ) -> ToolPolicyDecision:
-        try:
-            policy = Path(self.policy_path).read_text()
-        except OSError as error:
-            raise PolicyError() from error
+        policy = request.policy_text if request.policy_text is not None else self.read_policy()
         result, checkpoint = await self._exchange(request, timeout, policy, self._resolution(review, ruling))
         try:
             decision = result["decision"]
@@ -205,55 +263,22 @@ class OpenAppaPolicyEngine:
         authorization: str | None = None,
         database: str | None = None,
     ) -> dict[str, Any]:
-        try:
-            body = json.dumps(
-                {
-                    "version": 6,
-                    "policy": policy,
-                    "request": {k: v for k, v in asdict(request).items() if k != "state"},
-                    "database": database,
-                    "resolve": resolve,
-                    "custom_tools": self.custom_tools,
-                    "result": result,
-                    "authorization": authorization,
-                }
-            ).encode()
-            if len(body) > 2 * 1024 * 1024:
-                raise PolicyError("policy-invalid-request")
-            process = await asyncio.create_subprocess_exec(
-                self.binary,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-        except (OSError, ValueError) as error:
-            raise PolicyError() from error
-
-        async def exchange() -> bytes:
-            assert process.stdin is not None and process.stdout is not None
-            process.stdin.write(body)
-            await process.stdin.drain()
-            process.stdin.close()
-            chunks = bytearray()
-            while chunk := await process.stdout.read(4096):
-                chunks.extend(chunk)
-                if len(chunks) > 512 * 1024:
-                    raise PolicyError("policy-invalid-response")
-            await process.wait()
-            return bytes(chunks)
-
-        try:
-            stdout = await asyncio.wait_for(exchange(), timeout=timeout)
-        except BaseException as error:
-            if process.returncode is None:
-                process.kill()
-            await process.wait()
-            if isinstance(error, TimeoutError):
-                raise PolicyError("policy-runtime-timeout") from error
-            raise
+        returncode, stdout = await self._invoke(
+            {
+                "version": 7,
+                "policy": policy,
+                "request": {k: v for k, v in asdict(request).items() if k not in {"state", "policy_text"}},
+                "database": database,
+                "resolve": resolve,
+                "custom_tools": self.custom_tools,
+                "result": result,
+                "authorization": authorization,
+            },
+            timeout,
+        )
         try:
             response = json.loads(stdout)
-            if process.returncode or response.get("version") != 6:
+            if returncode or response.get("version") != 7:
                 raise PolicyError("policy-runtime-failure")
             if "error" in response:
                 if set(response) != {"version", "error"}:
@@ -274,3 +299,51 @@ class OpenAppaPolicyEngine:
             return payload
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise PolicyError("policy-invalid-response") from error
+
+    async def _invoke(
+        self, payload: dict[str, Any], timeout: float, *flags: str, response_limit: int = 512 * 1024
+    ) -> tuple[int, bytes]:
+        try:
+            body = json.dumps(payload).encode()
+            if len(body) > 2 * 1024 * 1024:
+                raise PolicyError("policy-invalid-request")
+            process = await asyncio.create_subprocess_exec(
+                self.binary,
+                *flags,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except (OSError, ValueError) as error:
+            raise PolicyError() from error
+
+        async def exchange() -> bytes:
+            assert process.stdin is not None and process.stdout is not None
+            process.stdin.write(body)
+            await process.stdin.drain()
+            process.stdin.close()
+            chunks = bytearray()
+            while chunk := await process.stdout.read(4096):
+                chunks.extend(chunk)
+                if len(chunks) > response_limit:
+                    raise PolicyError("policy-invalid-response")
+            await process.wait()
+            return bytes(chunks)
+
+        try:
+            stdout = await asyncio.wait_for(exchange(), timeout=timeout)
+        except BaseException as error:
+            if process.returncode is None:
+                process.kill()
+            # Drain buffered stdout after killing a writer that exceeded its limit.
+            assert process.stdout is not None
+            while await process.stdout.read(4096):
+                pass
+            await process.wait()
+            if isinstance(error, TimeoutError):
+                raise PolicyError("policy-runtime-timeout") from error
+            if isinstance(error, OSError):
+                raise PolicyError("policy-runtime-failure") from error
+            raise
+        assert process.returncode is not None
+        return process.returncode, stdout

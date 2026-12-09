@@ -1,6 +1,6 @@
 # OpenAPPA demos in the app
 
-Use a new conversation after deploying migration 015, protocol 6 and the updated CMA agent. Three empty-state buttons prefill prompts; you still choose Send. All `demo_*` tools use synthetic data and simulate publication. They never contact a business API or publish externally.
+Use a new conversation after deploying the current migrations, protocol 7 and the updated CMA agent. Three empty-state buttons prefill prompts; you still choose Send. All `demo_*` tools use synthetic data and simulate publication. They never contact a business API or publish externally.
 
 ## Human review and effect history
 

@@ -115,6 +115,15 @@ run "shared_versioned_artifacts" {
 
   assert {
     condition = (
+      length(local.secret_access["cma-scheduler"]) == 1 &&
+      length(aws_secretsmanager_secret.composio_api_key) == 0 &&
+      !contains(keys(local.function_environment["cma-scheduler"]), "COMPOSIO_MODE")
+    )
+    error_message = "The default application must run without a Composio connection."
+  }
+
+  assert {
+    condition = (
       length(aws_s3_object.lambda_artifact) == 7 &&
       length([for function in aws_lambda_function.app : function.s3_key if function.s3_key == "lambda/python-buffered.zip"]) == 6
     )
@@ -299,5 +308,23 @@ run "web_function_network_and_trust_contract" {
       aws_appsync_channel_namespace.preview.name == "preview"
     )
     error_message = "P1 is opt-in, with distinct publisher/subscriber roles, IAM-only channels and no observer DB writes."
+  }
+}
+
+run "acme_scheduler_connection" {
+  command = plan
+  variables {
+    acme_demo = { team_id = "T001", channel_id = "CACCTACME", document_id = "acme-rollout-doc" }
+  }
+  assert {
+    condition = (
+      length(local.secret_access["cma-scheduler"]) == 2 &&
+      aws_lambda_function.app["cma-scheduler"].environment[0].variables.COMPOSIO_MODE == "live" &&
+      aws_lambda_function.app["cma-scheduler"].environment[0].variables.COMPOSIO_API_KEY_SECRET_ARN == aws_secretsmanager_secret.composio_api_key[0].arn &&
+      alltrue([for name, function in aws_lambda_function.app :
+        name == "cma-scheduler" || !contains(keys(function.environment[0].variables), "COMPOSIO_API_KEY_SECRET_ARN")
+      ])
+    )
+    error_message = "Only the scheduler may resolve the Composio credential; tools never receive API keys."
   }
 }

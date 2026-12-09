@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from managed_agents_app.a2a_event_sink.app import create_app as create_sink
 from managed_agents_app.agents.registry import AgentRegistration, AgentRegistry
 from managed_agents_app.cma_controller.app import create_app as create_controller
+from managed_agents_app.cma_controller.composio import FakeComposio
 from managed_agents_app.cma_controller.composition import build_controller
 from managed_agents_app.cma_controller.pending_input import FilePendingInputStore
 from managed_agents_app.cma_controller.push_dispatcher import PushDispatcher
@@ -108,6 +109,8 @@ class LocalA2AHarness:
         }
 
     def reset(self) -> None:
+        if isinstance(self.composition.composio, FakeComposio):
+            self.composition.composio.calls.clear()
         self.composition.scheduler.preview_trigger = None
         self.preview_trigger.hints.clear()
         self.slack_preview_trigger.hints.clear()

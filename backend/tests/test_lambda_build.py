@@ -21,6 +21,7 @@ def test_lambda_build_context_excludes_secrets_and_preserves_cache_boundaries(tm
     monkeypatch.setattr(build_lambdas, "lock", lambda: nullcontext())
     source = checkout / "backend/src/managed_agents_app"
     source.mkdir(parents=True)
+    (source / "policy").mkdir()
     (source / "app.py").write_text("source")
     (source / "__pycache__").mkdir()
     (source / "__pycache__/app.pyc").write_bytes(b"bytecode")
@@ -31,6 +32,9 @@ def test_lambda_build_context_excludes_secrets_and_preserves_cache_boundaries(tm
         (checkout / "backend" / name).write_text("launcher")
     (checkout / "services/openappa/target").mkdir(parents=True)
     (checkout / "services/openappa/Cargo.toml").write_text("fixture")
+    acme = checkout / "examples/acme-customer-doc"
+    acme.mkdir(parents=True)
+    (acme / "appa.toml").write_text("acme policy")
     commands = []
 
     def run(command):
@@ -48,6 +52,7 @@ def test_lambda_build_context_excludes_secrets_and_preserves_cache_boundaries(tm
             ]
             assert not (context / "managed_agents_app/__pycache__").exists()
             assert not (context / "openappa/target").exists()
+            assert (context / "managed_agents_app/policy/acme-customer-doc.toml").read_text() == "acme policy"
             assert "RUST_BUILD_IMAGE=image@sha256:fixture" in command
             assert (context / "requirements.txt").read_text() == "locked-requirements"
             assert "--no-cache" in command

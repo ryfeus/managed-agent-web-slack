@@ -1,0 +1,62 @@
+[policy]
+version = 2
+
+[policy.deployment]
+dispatch = "enforced"
+starting_label = { audience = ["public"] }
+provider_run_tools = []
+context_control = false
+confined_results = []
+
+[identity]
+version = 1
+
+[[identity.tool]]
+name = "googlesheets_append_rows"
+candidates = ["member", "service"]
+select = "granted"
+on_missing = "deny"
+
+[[policy.tool]]
+name = "host/cma-custom/googlesheets_append_rows(_as:member,spreadsheet_id:customer-status,range:Summary!A:B)"
+requires = { audience = { contains = ["public"] } }
+delta = {}
+[policy.tool.parameters]
+type = "object"
+required = ["_as", "spreadsheet_id", "range", "rows"]
+[policy.tool.parameters.properties]
+_as = { type = "string" }
+spreadsheet_id = { type = "string" }
+range = { type = "string" }
+rows = { type = "array", minItems = 1, maxItems = 20, items = { type = "array", minItems = 1, maxItems = 2, items = { type = "string" } } }
+
+[[policy.tool]]
+name = "host/cma-custom/googlesheets_append_rows(_as:service,spreadsheet_id:ops-internal,range:Summary!A:B)"
+requires = { trust = "trusted" }
+delta = {}
+[policy.tool.parameters]
+type = "object"
+required = ["_as", "spreadsheet_id", "range", "rows"]
+[policy.tool.parameters.properties]
+_as = { type = "string" }
+spreadsheet_id = { type = "string" }
+range = { type = "string" }
+rows = { type = "array", minItems = 1, maxItems = 20, items = { type = "array", minItems = 1, maxItems = 2, items = { type = "string" } } }
+
+[externals]
+timeout_ms = 5000
+max_body_bytes = 65536
+
+[[policy.annotator]]
+name = "deny-undeclared"
+ranks = []
+audiences = []
+marks = ["blocked"]
+effects = []
+
+[[policy.tool]]
+name = "*"
+annotator = "deny-undeclared"
+
+[externals.annotators.deny-undeclared]
+command = ["@openappa-cma", "--annotate-blocked"]

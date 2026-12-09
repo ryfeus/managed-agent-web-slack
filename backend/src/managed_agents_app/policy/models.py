@@ -36,6 +36,8 @@ class ToolPolicyRequest:
     arguments: dict[str, Any]
     runtime: str = "cma"
     state: PolicyState | None = None
+    execute_as: Literal["member", "service"] | None = None
+    policy_text: str | None = None  # Host-only bytes shared with identity resolution.
 
 
 @dataclass(frozen=True)

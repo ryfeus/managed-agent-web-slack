@@ -42,7 +42,7 @@ locals {
     agent-input       = [aws_secretsmanager_secret.slack_bot_token.arn]
     anthropic-webhook = [aws_secretsmanager_secret.anthropic_webhook_signing_key.arn]
     slack-projector   = [aws_secretsmanager_secret.slack_bot_token.arn]
-    cma-scheduler     = [aws_secretsmanager_secret.anthropic_api_key.arn]
+    cma-scheduler     = concat([aws_secretsmanager_secret.anthropic_api_key.arn], aws_secretsmanager_secret.composio_api_key[*].arn)
     cma-push          = [aws_secretsmanager_secret.anthropic_api_key.arn]
     cma-controller    = [aws_secretsmanager_secret.anthropic_api_key.arn]
     a2a-event-sink    = []
@@ -68,6 +68,11 @@ locals {
     CMA_PUSH_QUEUE_URL       = aws_sqs_queue.cma_push.id
     CMA_PENDING_INPUT_BUCKET = aws_s3_bucket.cma_pending_input.id
   })
+  acme_environment = var.acme_demo == null ? {} : { ACME_DEMO = jsonencode(var.acme_demo) }
+  composio_environment = var.acme_demo == null ? {} : {
+    COMPOSIO_MODE               = "live"
+    COMPOSIO_API_KEY_SECRET_ARN = aws_secretsmanager_secret.composio_api_key[0].arn
+  }
   function_environment = {
     slack-ingress = {
       APP_ENV                         = "production"
@@ -77,7 +82,7 @@ locals {
       SLACK_USER_BOT_ID               = var.slack_user_bot_id
       SLACK_USER_APP_ID               = var.slack_user_app_id
     }
-    agent-input = merge(local.common_environment, {
+    agent-input = merge(local.common_environment, local.acme_environment, {
       SLACK_BOT_TOKEN_SECRET_ARN = aws_secretsmanager_secret.slack_bot_token.arn
       CMA_A2A_ENDPOINT           = local.private_a2a_url
       A2A_EVENT_SINK_URL         = "${local.private_a2a_url}/internal/a2a/events"
@@ -98,7 +103,7 @@ locals {
       CMA_A2A_ENDPOINT           = local.private_a2a_url
       A2A_EVENT_SINK_URL         = "${local.private_a2a_url}/internal/a2a/events"
     })
-    cma-scheduler = merge(local.controller_environment, {
+    cma-scheduler = merge(local.controller_environment, local.acme_environment, local.composio_environment, {
       PREVIEW_ENABLED              = tostring(var.preview_enabled)
       CMA_PREVIEW_QUEUE_URL        = aws_sqs_queue.cma_preview.id
       OPENAPPA_TIMEOUT_SECONDS     = tostring(var.openappa_timeout_seconds)
@@ -131,6 +136,11 @@ resource "aws_dsql_cluster" "app" {
 
 resource "aws_secretsmanager_secret" "anthropic_api_key" {
   name = "${local.name}/anthropic-api-key"
+}
+
+resource "aws_secretsmanager_secret" "composio_api_key" {
+  count = var.acme_demo == null ? 0 : 1
+  name  = "${local.name}/composio-api-key"
 }
 
 resource "aws_secretsmanager_secret" "anthropic_webhook_signing_key" {

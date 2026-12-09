@@ -29,6 +29,8 @@ def demo(controller, tmp_path):
     calls = []
     registrations = []
     for name in registry.names:
+        if name != "text_metrics" and not name.startswith("demo_"):
+            continue
         arguments = {"text": "synthetic"} if name == "text_metrics" else {}
         if name == "demo_publish_report":
             arguments = {"audience": "public", "text": "synthetic"}

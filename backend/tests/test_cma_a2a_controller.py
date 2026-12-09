@@ -39,7 +39,9 @@ def test_busy_scheduler_wakeup_uses_queue_failure_recovery(config, monkeypatch):
     scheduler = SimpleNamespace(run_once=AsyncMock(side_effect=SchedulerBusy("context-1")))
     monkeypatch.setattr(scheduler_handler, "load_config", lambda: configured)
     monkeypatch.setattr(
-        scheduler_handler, "build_controller", lambda *_args, **_kwargs: SimpleNamespace(scheduler=scheduler)
+        scheduler_handler,
+        "build_controller",
+        lambda *_args, **_kwargs: SimpleNamespace(scheduler=scheduler, close=AsyncMock()),
     )
     event = {"Records": [{"messageId": "wakeup-1", "body": '{"version":1,"contextId":"context-1"}'}]}
     context = SimpleNamespace(get_remaining_time_in_millis=lambda: 54000)
@@ -47,6 +49,43 @@ def test_busy_scheduler_wakeup_uses_queue_failure_recovery(config, monkeypatch):
         "batchItemFailures": [{"itemIdentifier": "wakeup-1"}]
     }
     scheduler.run_once.assert_awaited_once_with("context-1", remaining_seconds=54)
+
+
+def test_scheduler_batch_uses_one_event_loop_and_closes_after_failure(config, monkeypatch):
+    from managed_agents_app.cma_controller import scheduler_handler
+
+    loops = []
+    seen = []
+
+    async def run(context_id, **_kwargs):
+        loops.append(asyncio.get_running_loop())
+        seen.append(context_id)
+        if context_id == "failed":
+            raise RuntimeError("fixture")
+
+    async def close():
+        loops.append(asyncio.get_running_loop())
+
+    composition = SimpleNamespace(scheduler=SimpleNamespace(run_once=run), close=AsyncMock(side_effect=close))
+    monkeypatch.setattr(
+        scheduler_handler,
+        "load_config",
+        lambda: config.model_copy(
+            update={"cma_pending_input_bucket": "fixture", "cma_scheduler_queue_url": "fixture"}
+        ),
+    )
+    monkeypatch.setattr(scheduler_handler, "build_controller", lambda *_args, **_kwargs: composition)
+    event = {
+        "Records": [
+            {"messageId": name, "body": '{"version":1,"contextId":"' + name + '"}'}
+            for name in ("first", "failed", "last")
+        ]
+    }
+    result = scheduler_handler.handler(event, SimpleNamespace(get_remaining_time_in_millis=lambda: 54000))
+    assert result == {"batchItemFailures": [{"itemIdentifier": "failed"}]}
+    assert seen == ["first", "failed", "last"]
+    assert len(loops) == 4 and len(set(loops)) == 1
+    composition.close.assert_awaited_once()
 
 
 def _task(**changes: object) -> dict[str, object]:

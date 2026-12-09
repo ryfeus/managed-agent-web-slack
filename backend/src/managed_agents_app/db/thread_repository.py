@@ -151,10 +151,20 @@ class ThreadRepository:
                     cur.execute("SELECT * FROM agent_threads WHERE thread_id = %s", (existing["thread_id"],))
                     return self._row(cur.fetchone()), existing
                 thread_id = str(uuid.uuid4())
+                demo = self.config.acme_demo
+                policy = None
+                if (
+                    demo
+                    and surface == "slack"
+                    and tenant_id == demo.team_id
+                    and external_thread_id.partition(":")[0] == demo.channel_id
+                ):
+                    policy = demo.binding()
                 cur.execute(
-                    "INSERT INTO agent_threads (thread_id, principal_id, agent_id, title) "
-                    "VALUES (%s, %s, %s, %s) RETURNING *",
-                    (thread_id, principal_id, agent_id, title),
+                    "INSERT INTO agent_threads "
+                    "(thread_id, principal_id, agent_id, title, initial_policy_digest) "
+                    "VALUES (%s, %s, %s, %s, %s) RETURNING *",
+                    (thread_id, principal_id, agent_id, title, policy),
                 )
                 thread = self._row(cur.fetchone())
                 cur.execute(

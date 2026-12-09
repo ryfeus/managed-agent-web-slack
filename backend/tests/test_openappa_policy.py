@@ -73,11 +73,11 @@ async def evaluate_boundary(engine, result, timeout):
         "not json",
         '{"version":1,"result":{"decision":"allow","reason":null}}',
         '{"version":3,"result":{"decision":"allow","reason":null}}',
-        '{"version":6,"result":{"decision":"surprise","reason":null}}',
-        '{"version":6,"result":{"decision":"deliver"}}',
-        '{"version":6,"result":{"decision":"allow","reason":null},"extra":true}',
-        '{"version":6,"result":{"decision":"allow","reason":null,"extra":true}}',
-        '{"version":6,"error":"invalid_policy","result":{"decision":"allow","reason":null}}',
+        '{"version":7,"result":{"decision":"surprise","reason":null}}',
+        '{"version":7,"result":{"decision":"deliver"}}',
+        '{"version":7,"result":{"decision":"allow","reason":null},"extra":true}',
+        '{"version":7,"result":{"decision":"allow","reason":null,"extra":true}}',
+        '{"version":7,"error":"invalid_policy","result":{"decision":"allow","reason":null}}',
         "x" * 65537,
     ],
 )
@@ -93,7 +93,7 @@ async def test_valid_native_results_do_not_expose_arbitrary_reason(tmp_path, dec
     engine = helper(
         tmp_path,
         "print("
-        + repr(json.dumps({"version": 6, "result": {"decision": decision, "reason": "private"}}))
+        + repr(json.dumps({"version": 7, "result": {"decision": decision, "reason": "private"}}))
         + ")\n",
     )
     result = await engine.evaluate_tool_call(REQUEST, 10)
@@ -206,13 +206,13 @@ async def test_native_protocol_rejects_old_version_and_unknown_fields(extra):
         str(BINARY), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE
     )
     body = {
-        "version": 6,
+        "version": 7,
         "policy": POLICY.read_text(),
         "request": {k: v for k, v in asdict(REQUEST).items() if k != "state"},
         **extra,
     }
     stdout, _ = await process.communicate(json.dumps(body).encode())
-    assert json.loads(stdout) == {"version": 6, "error": "invalid_request"}
+    assert json.loads(stdout) == {"version": 7, "error": "invalid_request"}
 
 
 @pytest.mark.asyncio
@@ -295,14 +295,14 @@ async def test_admitted_text_bound_is_decoded_utf8_not_json_envelope(tmp_path):
     text = "\x00" * 65536
     engine = helper(
         tmp_path,
-        "print(" + repr(json.dumps({"version": 6, "result": {"decision": "deliver", "text": text}})) + ")\n",
+        "print(" + repr(json.dumps({"version": 7, "result": {"decision": "deliver", "text": text}})) + ")\n",
     )
     assert (await evaluate_boundary(engine, True, 10)).text == text
     for oversized in ["x" * 65537, "é" * 32769]:
         engine = helper(
             tmp_path,
             "print("
-            + repr(json.dumps({"version": 6, "result": {"decision": "deliver", "text": oversized}}))
+            + repr(json.dumps({"version": 7, "result": {"decision": "deliver", "text": oversized}}))
             + ")\n",
         )
         with pytest.raises(PolicyError, match="invalid-response"):
