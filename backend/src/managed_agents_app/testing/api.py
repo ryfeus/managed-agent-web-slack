@@ -8,9 +8,11 @@ from typing import Annotated, Any, cast
 from fastapi import APIRouter, Body
 from psycopg import sql
 
+from managed_agents_app.cma_controller.composio import FakeComposio
 from managed_agents_app.db.connection import connect
 from managed_agents_app.policy.openappa import OpenAppaPolicyEngine
 from managed_agents_app.runtime import Runtime
+from managed_agents_app.testing.composio import seed_connections
 from managed_agents_app.testing.factory import LocalA2AHarness, validate_local_database
 from managed_agents_app.testing.faults import FaultInjector
 from managed_agents_app.testing.local_event_bus import LocalEventBus
@@ -28,6 +30,7 @@ TABLES = (
     "cma_input_requests",
     "cma_clarification_requests",
     "cma_tool_executions",
+    "execution_connections",
     "cma_push_configs",
     "surface_ingress_events",
     "slack_task_projections",
@@ -79,6 +82,12 @@ def router(runtime: Runtime) -> APIRouter:
         other = "00000000-0000-4000-8000-000000000002"
         runtime.db.ensure_principal(other)
         runtime.db.map_external_identity(other, "slack", "T001", "U002")
+        seed_connections(runtime.config)
+        return {"ok": True}
+
+    @api.post("/connections")
+    def connections(body: Annotated[dict[str, Any], Body()]) -> dict[str, bool]:
+        seed_connections(runtime.config, body.get("mode", "both"))
         return {"ok": True}
 
     @api.get("/state")
@@ -95,6 +104,7 @@ def router(runtime: Runtime) -> APIRouter:
             "queue": queue.snapshot(),
             "database": database,
             "faults": faults.snapshot(),
+            "composio_calls": cast(FakeComposio, harness.composition.composio).calls,
         }
 
     @api.post("/policy")

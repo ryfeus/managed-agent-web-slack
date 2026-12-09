@@ -75,6 +75,31 @@ fn exact_call(call: &ProposedCall, proposed: &ProposedCall) -> bool {
             == serde_json::from_str::<Value>(proposed.arguments.get()).ok()
 }
 
+#[cfg(test)]
+#[test]
+fn remedy_must_authorize_the_exact_proposed_call() {
+    let proposed = ProposedCall {
+        tool: "host/cma-custom/read_ticket".into(),
+        cwd: None,
+        arguments: serde_json::value::to_raw_value(&json!({"ticket":1,"_as":"service"})).unwrap(),
+    };
+    assert!(exact_call(&proposed, &proposed));
+    let mut changed = proposed.clone();
+    changed.tool = "host/cma-custom/read_order".into();
+    assert!(!exact_call(&changed, &proposed));
+    changed = proposed.clone();
+    changed.cwd = Some("/other".into());
+    assert!(!exact_call(&changed, &proposed));
+    for args in [
+        json!({"ticket":2,"_as":"service"}),
+        json!({"ticket":1,"_as":"member"}),
+    ] {
+        changed = proposed.clone();
+        changed.arguments = serde_json::value::to_raw_value(&args).unwrap();
+        assert!(!exact_call(&changed, &proposed));
+    }
+}
+
 fn resolution_input(input: &Request, fingerprint: &str) -> Value {
     json!({"fingerprint":fingerprint,"ruling":input.resolve.as_ref().map(|r|r.ruling),
         "review":input.resolve.as_ref().map(|r|r.fingerprint.as_str())})
@@ -87,6 +112,8 @@ pub(super) async fn evaluate(
     tool: String,
     fingerprint: String,
     authority: Option<String>,
+    arguments: &Value,
+    accept_narrowing: bool,
 ) -> Result<Value, RuntimeError> {
     let restoring = std::path::Path::new(database).exists();
     let store = Arc::new(
@@ -126,9 +153,9 @@ pub(super) async fn evaluate(
         }
     }
     let proposed = ProposedCall {
-        tool: tool.clone(),
+        tool,
         cwd: None,
-        arguments: serde_json::value::to_raw_value(&input.request.arguments)
+        arguments: serde_json::value::to_raw_value(arguments)
             .map_err(|_| RuntimeError::InvalidRequest)?,
     };
     let call_event = HookEvent::ToolCall {
@@ -188,8 +215,8 @@ pub(super) async fn evaluate(
                             .and_then(|id| runtime.offer_kind(&actor.root, &id))
                     })
                     .collect();
-                // A sanitizer is a native dispatch remedy, selected before execution.
                 // Raw Accept/Withhold alternatives are never automatic fallbacks.
+                // A tool declared by the host policy may take a standalone narrowing Accept.
                 let sanitizers: Vec<_> = kinds
                     .iter()
                     .enumerate()
@@ -197,9 +224,10 @@ pub(super) async fn evaluate(
                         matches!(kind, Some(OfferKind::Sanitizer { .. })).then_some(i)
                     })
                     .collect();
-                if input.request.tool_kind == "custom"
+                let accept = accept_narrowing && kinds == [Some(OfferKind::Accept)];
+                let sanitize = input.request.tool_kind == "custom"
+                    && !accept_narrowing
                     && sanitizers.len() == 1
-                    && review.is_empty()
                     && kinds.iter().all(|kind| {
                         matches!(
                             kind,
@@ -209,12 +237,14 @@ pub(super) async fn evaluate(
                                     | OfferKind::Withhold
                             )
                         )
-                    })
+                    });
+                if (accept || sanitize)
+                    && review.is_empty()
                     && offers
                         .iter()
                         .all(|o| o.returns.is_none() && o.input_sanitizer.is_none())
                 {
-                    let offer = &offers[sanitizers[0]];
+                    let offer = &offers[if accept { 0 } else { sanitizers[0] }];
                     match remedy(&runtime, &actor, &offer.id, None).await? {
                         RemedyOutcome::Authorized { call } if exact_call(&call, &proposed) => (),
                         _ => return Err(RuntimeError::UnsupportedRemedy),
@@ -277,7 +307,7 @@ pub(super) async fn evaluate(
                         && call.tool == proposed.tool
                         && call.cwd.is_none()
                         && serde_json::from_str::<Value>(call.arguments.get()).ok()
-                            == Some(input.request.arguments.clone()) =>
+                            == Some(arguments.clone()) =>
                 {
                     // Bind the exact host occurrence to the now-authorized dispatch.
                     if !matches!(

@@ -47,6 +47,10 @@ output "anthropic_api_key_secret_arn" {
   value = aws_secretsmanager_secret.anthropic_api_key.arn
 }
 
+output "composio_api_key_secret_arn" {
+  value = one(aws_secretsmanager_secret.composio_api_key[*].arn)
+}
+
 output "anthropic_webhook_signing_key_secret_arn" {
   value = aws_secretsmanager_secret.anthropic_webhook_signing_key.arn
 }

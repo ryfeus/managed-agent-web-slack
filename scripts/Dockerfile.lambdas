@@ -14,6 +14,7 @@ FROM ${RUST_BUILD_IMAGE} AS policy
 ARG TARGETARCH
 RUN apk add --no-cache musl-dev gcc git
 WORKDIR /build/openappa
+COPY managed_agents_app/policy/acme-customer-doc.toml /examples/acme-customer-doc/appa.toml
 COPY openappa/Cargo.toml openappa/Cargo.lock ./
 COPY openappa/src ./src
 COPY openappa/tests ./tests
@@ -43,10 +44,10 @@ def native(request):
     result = subprocess.run(['/build/openappa-cma'], input=json.dumps(request),
         capture_output=True, text=True, timeout=15, check=True)
     response = json.loads(result.stdout)
-    assert response['version'] == 6
+    assert response['version'] == 7
     return response['result']
 
-request = {'version': 6,
+request = {'version': 7,
     'policy': Path('/build/policy-fixtures/baseline.toml').read_text(), 'request': {
         'root_id': 'artifact-root', 'invocation_id': 'artifact-event', 'agent_id': 'artifact',
         'tool_kind': 'builtin', 'tool_name': 'web_fetch', 'arguments': {}, 'runtime': 'cma'}}
@@ -61,7 +62,7 @@ for ruling, decision in [('approve', 'allow'), ('deny', 'deny')]:
     request['resolve']['ruling'] = ruling
     assert native(request)['decision'] == decision
 for fixture, expected in [('baseline', 'deliver'), ('human-review', 'deliver'), ('custom-result-withheld', 'withhold')]:
-    request = {'version': 6, 'custom_tools': ['text_metrics'],
+    request = {'version': 7, 'custom_tools': ['text_metrics'],
         'policy': Path(f'/build/policy-fixtures/{fixture}.toml').read_text(), 'request': {
             'root_id': 'artifact-root', 'invocation_id': 'artifact-event', 'agent_id': 'artifact',
             'tool_kind': 'custom', 'tool_name': 'text_metrics', 'arguments': {'text': 'example'}, 'runtime': 'cma'}}
@@ -76,7 +77,7 @@ for fixture, expected in [('baseline', 'deliver'), ('human-review', 'deliver'), 
     assert native(request) == ({'decision': expected, 'text': request['result']['text']} if expected == 'deliver' else {'decision': expected})
 # Exercise real file-backed state on the packaged platform, across fresh helpers.
 with tempfile.TemporaryDirectory() as directory:
-    request = {'version': 6, 'database': str(Path(directory) / 'state.sqlite'),
+    request = {'version': 7, 'database': str(Path(directory) / 'state.sqlite'),
         'custom_tools': ['text_metrics'],
         'policy': Path('/build/policy-fixtures/stateful-custom.toml').read_text(), 'request': {
             'root_id': 'persisted-root', 'invocation_id': 'persisted-call', 'agent_id': 'artifact',
@@ -105,7 +106,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert native(request)['decision'] == decision
 # Exercise output sanitization, state and history remedies on the packaged platform.
 with tempfile.TemporaryDirectory() as directory:
-    request = {'version': 6, 'database': str(Path(directory) / 'demo.sqlite'),
+    request = {'version': 7, 'database': str(Path(directory) / 'demo.sqlite'),
         'custom_tools': ['text_metrics', 'demo_read_private_report', 'demo_read_contact_report',
                          'demo_prepare_release', 'demo_publish_report'],
         'policy': Path('/build/managed_agents_app/policy/appa.toml').read_text(), 'request': {
@@ -140,6 +141,22 @@ with tempfile.TemporaryDirectory() as directory:
     result(resolve(private), 'Synthetic private report')
     assert call('demo_publish_report', 'blocked', {'audience': 'public', 'text': 'synthetic'})['decision'] == 'deny'
     assert call('demo_read_contact_report', 'blocked-read')['decision'] == 'deny'
+# Identity selectors must survive fresh-process review and SQLite result admission.
+with tempfile.TemporaryDirectory() as directory:
+    request = {'version': 7, 'database': str(Path(directory) / 'identity.sqlite'),
+        'custom_tools': ['t', 'read'],
+        'policy': Path('/build/policy-fixtures/execute-as.toml').read_text(), 'request': {
+            'root_id': 'identity-root', 'invocation_id': 'identity-call', 'agent_id': 'artifact',
+            'tool_kind': 'custom', 'tool_name': 't', 'arguments': {}, 'execute_as': 'service', 'runtime': 'cma'}}
+    review = native(request)
+    assert review['decision'] == 'human_review'
+    request['resolve'] = {key: review['review'][key] for key in ('authority', 'fingerprint')}
+    request['resolve']['ruling'] = 'approve'
+    allowed = native(request)
+    assert allowed['decision'] == 'allow'
+    request['authorization'] = allowed['fingerprint']
+    request['result'] = {'text': 'identity-admitted', 'is_error': False}
+    assert native(request) == {'decision': 'deliver', 'text': 'identity-admitted'}
 output = Path('/output')
 for name, launcher in [('python-buffered', None), ('cma-controller', 'run_cma_controller.sh'), ('a2a-event-sink', 'run_a2a_event_sink.sh')]:
     target = output / 'lambdas' / name

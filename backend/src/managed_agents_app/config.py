@@ -10,6 +10,8 @@ import boto3
 from botocore.exceptions import ClientError
 from pydantic import BaseModel, ConfigDict, Field
 
+from managed_agents_app.policy.acme import AcmeDemo
+
 
 class AppConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
@@ -33,8 +35,11 @@ class AppConfig(BaseModel):
     slack_preview_queue_url: str = ""
     cma_pending_input_bucket: str = ""
     openappa_binary_path: str = ""
+    acme_demo: AcmeDemo | None = None
     openappa_policy_path: str = ""
     openappa_timeout_seconds: float = Field(default=10, gt=0, le=30)
+    composio_mode: Literal["disabled", "fake", "live"] = "disabled"
+    composio_api_key: str = Field(default="", repr=False)
     dsql_endpoint: str
     dsql_database: str
     dsql_role: str
@@ -139,8 +144,15 @@ def load_config() -> AppConfig:
         slack_preview_queue_url=os.getenv("SLACK_PREVIEW_QUEUE_URL", "").strip(),
         cma_pending_input_bucket=os.getenv("CMA_PENDING_INPUT_BUCKET", "").strip(),
         openappa_binary_path=os.getenv("OPENAPPA_BINARY_PATH", ""),
+        acme_demo=AcmeDemo.model_validate_json(os.environ["ACME_DEMO"]) if os.getenv("ACME_DEMO") else None,
         openappa_policy_path=os.getenv("OPENAPPA_POLICY_PATH", ""),
         openappa_timeout_seconds=float(os.getenv("OPENAPPA_TIMEOUT_SECONDS", "10")),
+        composio_mode="fake" if os.getenv("APP_ENV") == "e2e" else os.getenv("COMPOSIO_MODE", "disabled"),
+        composio_api_key=(
+            _secret("COMPOSIO_API_KEY_SECRET_ARN", "COMPOSIO_API_KEY") or ""
+            if os.getenv("COMPOSIO_MODE") == "live" and os.getenv("APP_ENV") != "e2e"
+            else ""
+        ),
         dsql_endpoint=os.getenv("DSQL_ENDPOINT", ""),
         dsql_database=os.getenv("DSQL_DATABASE", "postgres"),
         dsql_role=os.getenv("DSQL_ROLE", "app_runtime"),

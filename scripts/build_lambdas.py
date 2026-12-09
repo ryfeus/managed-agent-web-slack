@@ -102,6 +102,10 @@ def main():
             shutil.copytree(
                 ROOT / "services/openappa", context / "openappa", ignore=shutil.ignore_patterns("target")
             )
+            shutil.copy(
+                ROOT / "examples/acme-customer-doc/appa.toml",
+                context / "managed_agents_app/policy/acme-customer-doc.toml",
+            )
             (context / "launchers").mkdir()
             for name in ("run_cma_controller.sh", "run_a2a_event_sink.sh"):
                 shutil.copy(ROOT / "backend" / name, context / "launchers" / name)

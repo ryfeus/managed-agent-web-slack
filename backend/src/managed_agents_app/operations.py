@@ -6,12 +6,14 @@ import os
 import re
 import subprocess
 import time
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 import boto3
 from dotenv import load_dotenv
 
+from managed_agents_app.cma_controller.execution_connections import ExecutionConnections
 from managed_agents_app.config import AppConfig, load_config
 from managed_agents_app.db import Database
 from managed_agents_app.db.connection import connect
@@ -32,6 +34,15 @@ def main() -> None:
     mapping.add_argument("--user-id", required=True)
     mapping.add_argument("--principal-id")
     subcommands.add_parser("sync-secrets")
+    registration = subcommands.add_parser("connection-register")
+    registration.add_argument("--kind", choices=("member", "service"), required=True)
+    registration.add_argument("--principal-id")
+    registration.add_argument("--toolkit", required=True)
+    registration.add_argument("--composio-user-id", required=True)
+    registration.add_argument("--connected-account-id", required=True)
+    subcommands.add_parser("connection-list")
+    disabling = subcommands.add_parser("connection-disable")
+    disabling.add_argument("connection_id")
     args = parser.parse_args()
     load_config.cache_clear()
     if args.command == "migrate":
@@ -40,8 +51,29 @@ def main() -> None:
         seed()
     elif args.command == "map-slack":
         map_slack(args.team_id, args.user_id, args.principal_id)
-    else:
+    elif args.command == "sync-secrets":
         sync_secrets()
+    else:
+        connections = ExecutionConnections(load_config(), "admin")
+        if args.command == "connection-register":
+            print(
+                json.dumps(
+                    asdict(
+                        connections.register(
+                            args.kind,
+                            args.principal_id,
+                            args.toolkit,
+                            args.composio_user_id,
+                            args.connected_account_id,
+                        )
+                    )
+                )
+            )
+        elif args.command == "connection-list":
+            print(json.dumps([asdict(row) for row in connections.list()]))
+        else:
+            connections.disable(args.connection_id)
+            print("Connection disabled.")
 
 
 def migrate() -> None:
@@ -134,6 +166,7 @@ def sync_secrets() -> None:
     )
     mappings = {
         "anthropic_api_key_secret_arn": "ANTHROPIC_API_KEY",
+        "composio_api_key_secret_arn": "COMPOSIO_API_KEY",
         "anthropic_webhook_signing_key_secret_arn": "ANTHROPIC_WEBHOOK_SIGNING_KEY",
         "slack_signing_secret_arn": "SLACK_SIGNING_SECRET",
         "slack_bot_token_secret_arn": "SLACK_BOT_TOKEN",

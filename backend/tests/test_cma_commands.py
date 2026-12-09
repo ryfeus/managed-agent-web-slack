@@ -19,7 +19,7 @@ from pathlib import Path
 name = Path(sys.argv[0]).name
 args = sys.argv[1:]
 sensitive_names = ('AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN',
-                   'ANTHROPIC_API_KEY', 'WEB_ACCESS_TOKEN', 'WEB_COOKIE_SECRET')
+                   'ANTHROPIC_API_KEY', 'COMPOSIO_API_KEY', 'WEB_ACCESS_TOKEN', 'WEB_COOKIE_SECRET')
 with open(Path(__file__).resolve().parent.parent / 'commands.jsonl', 'a') as stream:
     stream.write(json.dumps({'name': name, 'args': args, 'cwd': str(Path.cwd()),
         'has_credentials': any(k in os.environ for k in sensitive_names),
@@ -83,6 +83,7 @@ def sandbox(tmp_path):
     (tmp_path / "next-lock.json").write_text(json.dumps(lock_data(9)))
     (tmp_path / ".env").write_text(
         "ANTHROPIC_API_KEY=test-key\nWEB_ACCESS_TOKEN=test-token\nWEB_COOKIE_SECRET=test-cookie\n"
+        "COMPOSIO_API_KEY=test-composio\n"
         "CLAUDE_AGENT_ID=agent_stale\nCLAUDE_AGENT_VERSION=100\nCLAUDE_ENVIRONMENT_ID=env_stale\nAGENT_ID=agent_old\n"
     )
     binaries = tmp_path / "bin"

@@ -1,6 +1,6 @@
 # Embedded OpenAPPA helper
 
-Python sends version 6 JSON over stdin, with policy TOML, root/event/agent identity,
+Python sends version 7 JSON over stdin, with policy TOML, root/event/agent identity,
 canonical tool, object arguments, and runtime. Unknown versions/fields are rejected. Stdout
 contains a versioned typed decision or operational error code. No payload enters
 command-line flags or diagnostic logs. The upstream revision is pinned in `scripts/prepare_openappa.py`; transitive versions are locked in Cargo.lock. Both local and Linux builds materialize that source and apply `patches/offer-kind.patch`, a one-line visibility change exposing existing read-only native offer classification. No engine algorithm is patched.
@@ -35,6 +35,8 @@ A context pins the policy digest at its first checkpoint. Policy changes hold ex
 One native HITL authority/offer can return structured review text and a SHA-256 fingerprint binding call identity/arguments, trusted policy, authority and persisted native offer. Resolve in a new process by reopening that stored offer, submitting the human ruling through the native host control hook, and executing the embedded remedy. Allow requires native `Authorized` for the exact call; deny requires native `Declined`. Non-HITL/multiple human offers fail closed. The review fixture is `tests/human-review.toml`; the application baseline now includes synthetic demos while existing web/metrics calls remain automatic.
 
 `tests/email-recipient-review.toml` is an illustrative MCP email fixture: internal recipients are allowed automatically and external recipients require human review. It is not deployed or wired to an agent or MCP server.
+
+For an identity-routed tool, the host asks the helper's `--select-identity` operation which candidate identities match an explicit native grant for these arguments. It then binds the first granted, connected identity to the invocation. The normal policy evaluation checks state and any review against this selection. The [Acme walkthrough](../../examples/acme-customer-doc/README.md) traces a member read and a bot write through both stages.
 
 See [architecture](../../docs/architecture.md) and [limitations](../../docs/known-limitations.md).
 

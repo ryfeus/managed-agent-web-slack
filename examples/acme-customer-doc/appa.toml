@@ -1,0 +1,85 @@
+[policy]
+version = 2
+
+[policy.deployment]
+dispatch = "enforced"
+starting_label = { audience = ["public"] }
+provider_run_tools = []
+context_control = false
+confined_results = []
+
+[host_remedies]
+accept_narrowing = ["googledocs_get_document"]
+
+[identity]
+version = 1
+
+[[identity.tool]]
+name = "googledocs_get_document"
+candidates = ["service", "member"]
+select = "granted"
+on_missing = "deny"
+
+[[identity.tool]]
+name = "googledocs_insert_text"
+candidates = ["member"]
+select = "granted"
+on_missing = "deny"
+
+[[identity.tool]]
+name = "slackbot_send_message"
+candidates = ["service"]
+select = "granted"
+on_missing = "deny"
+
+[[identity.tool]]
+name = "slack_send_message"
+candidates = ["member"]
+select = "granted"
+on_missing = "deny"
+
+[[policy.tool]]
+name = "host/cma-custom/googledocs_get_document(_as:member,document_id:acme-rollout-doc)"
+delta = { audience = ["CACCTACME"] }
+
+[[policy.tool]]
+name = "host/cma-custom/slackbot_send_message(_as:service,channel:*)"
+requires = { audience = { contains = ["$channel"] } }
+delta = {}
+
+[[policy.tool]]
+name = "host/cma-custom/slack_send_message(_as:member,channel:*)"
+requires = { attention = ["as-me"] }
+delta = {}
+
+[[policy.tool]]
+name = "host/cma-custom/googledocs_insert_text(_as:member,document_id:acme-rollout-doc)"
+requires = { attention = ["as-me"] }
+delta = {}
+
+[[policy.authority]]
+name = "me"
+hint = "Review this exact action through your connected account."
+[policy.authority.permits]
+attention = ["as-me"]
+
+[externals]
+timeout_ms = 5000
+max_body_bytes = 65536
+
+[externals.authorities.me]
+builtin = "hitl"
+
+[[policy.annotator]]
+name = "deny-undeclared"
+ranks = []
+audiences = []
+marks = ["blocked"]
+effects = []
+
+[[policy.tool]]
+name = "*"
+annotator = "deny-undeclared"
+
+[externals.annotators.deny-undeclared]
+command = ["@openappa-cma", "--annotate-blocked"]

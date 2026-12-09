@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -18,10 +19,12 @@ from managed_agents_app.cma_controller.custom_tools import (
     TOOL_FAILURE,
     TOOL_TIMEOUT_SECONDS,
     CustomToolRegistry,
+    ExecutionIdentity,
     InvalidToolCall,
     ToolContext,
     ToolResult,
 )
+from managed_agents_app.cma_controller.execution_connections import ExecutionConnections
 from managed_agents_app.cma_controller.pending_input import PendingInputStore
 from managed_agents_app.cma_controller.provider import CmaProvider, DefinitiveProviderError
 from managed_agents_app.cma_controller.runtime_repository import (
@@ -29,6 +32,7 @@ from managed_agents_app.cma_controller.runtime_repository import (
     LostSchedulerClaim,
 )
 from managed_agents_app.cma_controller.tool_execution_repository import ToolExecutionRepository
+from managed_agents_app.policy.identity import ConnectionRequired, NotGranted, RunAs, resolve, rule_for
 from managed_agents_app.policy.models import (
     PolicyError,
     PolicyState,
@@ -59,6 +63,8 @@ class AuthorizationRecord(BaseModel):
     invocation_id: str
     call_digest: str
     authorization: ToolAuthorization
+    execute_as: str | None = None
+    connection_id: str | None = None
 
 
 class OutcomeRecord(BaseModel):
@@ -85,15 +91,59 @@ class ToolExecutionRunner:
         self.provider = provider
         self.pending = pending
         self.registry = registry
+        self.connections = ExecutionConnections(repository.config, repository.role)
 
-    def prepare(self, context_id: str, task_id: str, claim: str, source: dict[str, Any]) -> dict[str, Any]:
+    def prepare(
+        self,
+        context_id: str,
+        task_id: str,
+        claim: str,
+        source: dict[str, Any],
+        *,
+        policy_text: str | None = None,
+        granted: Sequence[str] | None = None,
+        cancelled: bool = False,
+    ) -> dict[str, Any]:
+        digest = call_digest(source)
+        existing = self.executions.get(task_id, str(source["id"]))
+        if existing and existing["call_digest"] == digest:
+            return existing
         code = None
+        selected = None
         try:
-            self.registry.prepare(source.get("name"), source.get("input"))
+            tool, _ = self.registry.prepare(source.get("name"), source.get("input"))
+            if not cancelled:
+                if policy_text is None and tool.toolkit:
+                    raise PolicyError("policy-unavailable")
+                rule = rule_for(policy_text, tool.name) if policy_text is not None else None
+                if not tool.toolkit and rule is not None:
+                    raise PolicyError("policy-unsupported-policy")
+                if tool.toolkit:
+                    if rule is None:
+                        code = "denied"
+                    else:
+                        connections = []
+                        if rule.select == "available" or granted:
+                            principal = self.connections.get_context_principal(context_id)
+                            connections = self.connections.active(principal, tool.toolkit)
+                        resolution = resolve(rule, connections, granted)
+                        if isinstance(resolution, NotGranted):
+                            code = "denied"
+                        elif isinstance(resolution, ConnectionRequired):
+                            code = "connection-required"
+                        elif isinstance(resolution, RunAs):
+                            selected = resolution.connection
         except InvalidToolCall as error:
             code = error.code
         return self.executions.prepare(
-            context_id, task_id, str(source["id"]), claim, call_digest(source), code
+            context_id,
+            task_id,
+            str(source["id"]),
+            claim,
+            digest,
+            "cancelled" if cancelled else code,
+            selected.kind if selected else None,
+            selected.connection_id if selected else None,
         )
 
     def store_authorization(self, row: dict[str, Any], authorization: ToolAuthorization) -> str:
@@ -104,6 +154,8 @@ class ToolExecutionRunner:
                 invocation_id=str(row["invocation_id"]),
                 call_digest=str(row["call_digest"]),
                 authorization=authorization,
+                execute_as=row.get("execute_as"),
+                connection_id=str(row["connection_id"]) if row.get("connection_id") else None,
             ).model_dump_json(),
         )
         return key
@@ -132,13 +184,89 @@ class ToolExecutionRunner:
     def _verify_record(row: dict[str, Any], record: AuthorizationRecord | OutcomeRecord) -> None:
         if record.invocation_id != str(row["invocation_id"]) or record.call_digest != row["call_digest"]:
             raise PolicyError("tool-artifact-mismatch")
+        if isinstance(record, AuthorizationRecord) and (
+            record.execute_as != row.get("execute_as")
+            or record.connection_id != (str(row["connection_id"]) if row.get("connection_id") else None)
+        ):
+            raise PolicyError("tool-identity-mismatch")
+
+    def _doc_footer(self, context_id: str, events: list[dict[str, Any]]) -> str | None:
+        reads = {
+            event["id"]: event
+            for event in events
+            if event.get("type") == "agent.custom_tool_use" and event.get("name") == "googledocs_get_document"
+        }
+        results = [
+            event
+            for event in events
+            if event.get("type") == "user.custom_tool_result"
+            and event.get("custom_tool_use_id") in reads
+            and not event.get("is_error")
+        ]
+        if not results:
+            return None
+        evidence = self.executions.member_read_evidence(
+            context_id, [e["custom_tool_use_id"] for e in results]
+        )
+        titles: dict[str, str] = {}
+        owner = None
+        for event in results:
+            event_id = event["custom_tool_use_id"]
+            call = reads[event_id]
+            row = evidence.get(event_id)
+            content = event.get("content")
+            if not isinstance(content, list) or len(content) != 1 or content[0].get("type") != "text":
+                raise PolicyError("provenance-unavailable")
+            text = content[0]["text"]
+            if (
+                not row
+                or call_digest(call) != row["call_digest"]
+                or result_digest(ToolResult(text)) != row["admitted_result_digest"]
+            ):
+                raise PolicyError("provenance-unavailable")
+            document = json.loads(text)
+            if document.get("document_id") != call["input"]["document_id"] or not isinstance(
+                document.get("title"), str
+            ):
+                raise PolicyError("provenance-unavailable")
+            titles[document["document_id"]] = " ".join(document["title"].split()) or document["document_id"]
+            owner = row["display_name"]
+        attribution = " ".join((owner or "").split()) or "the thread owner"
+        footer = f"Summarized from {', '.join(titles.values())} via {attribution}’s access."
+        if len(footer) > 2000:
+            raise PolicyError("provenance-unavailable")
+        return footer
 
     async def _execute(
-        self, row: dict[str, Any], source: dict[str, Any], context_id: str, claim: str
+        self,
+        row: dict[str, Any],
+        source: dict[str, Any],
+        context_id: str,
+        claim: str,
+        provenance: str | None = None,
     ) -> ToolResult:
         tool, arguments = self.registry.prepare(source.get("name"), source.get("input"))
         task_id = str(row["task_id"])
         self._assert_active(context_id, task_id, claim)
+        identity = None
+        if tool.toolkit:
+            connection = self.connections.get(str(row["connection_id"])) if row.get("connection_id") else None
+            if (
+                connection is None
+                or connection.status != "active"
+                or connection.kind != row.get("execute_as")
+                or connection.toolkit != tool.toolkit
+                or (
+                    connection.kind == "member"
+                    and connection.principal_id != self.connections.get_context_principal(context_id)
+                )
+            ):
+                return ToolResult.failure()
+            identity = ExecutionIdentity(
+                connection.kind, connection.composio_user_id, connection.connected_account_id
+            )
+        elif row.get("execute_as") or row.get("connection_id"):
+            return ToolResult.failure()
         deadline = asyncio.get_running_loop().time() + TOOL_TIMEOUT_SECONDS
 
         async def watch() -> None:
@@ -147,7 +275,7 @@ class ToolExecutionRunner:
                 self._assert_active(context_id, task_id, claim)
 
         handler = asyncio.ensure_future(
-            tool.handler(arguments, ToolContext(str(row["invocation_id"]), deadline))
+            tool.handler(arguments, ToolContext(str(row["invocation_id"]), deadline, identity, provenance))
         )
         watcher = asyncio.create_task(watch())
         try:
@@ -264,11 +392,16 @@ class ToolExecutionRunner:
                 self.registry.prepare(source.get("name"), source.get("input"))
                 if budget() < TOOL_TIMEOUT_SECONDS + 5:
                     return False
+                provenance = (
+                    self._doc_footer(context_id, events)
+                    if source.get("name") == "slackbot_send_message"
+                    else None
+                )
                 row = self.executions.transition(
                     row, context_id, claim, "running", execution_attempted_at=datetime.now(UTC)
                 )
                 try:
-                    result = await self._execute(row, source, context_id, claim)
+                    result = await self._execute(row, source, context_id, claim, provenance)
                 except LostSchedulerClaim:
                     raise
                 except Exception:
@@ -331,6 +464,7 @@ class ToolExecutionRunner:
                         str(source["name"]),
                         source["input"],
                         state=PolicyState.from_context(self.repository.get_context(context_id) or {}),
+                        execute_as=row.get("execute_as"),
                     ),
                     auth.authorization,
                     result.text,

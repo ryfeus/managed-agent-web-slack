@@ -1,5 +1,6 @@
-//! Embedded transport only. All authorization belongs to OpenAPPA.
+//! Host identity attestation and embedded transport. Authorization belongs to OpenAPPA.
 mod persistence;
+mod select;
 use appa_eventlog::{Backend, LogStore};
 use appa_runtime::{
     api::{RemedyOutcome, Runtime},
@@ -27,6 +28,40 @@ enum RuntimeError {
     RuntimeUnavailable,
     UnsupportedRemedy,
     StaleReview,
+}
+
+fn valid_tool_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct HostRemedies {
+    accept_narrowing: Vec<String>,
+}
+
+fn take_host_config(document: &mut toml::Value) -> Result<HostRemedies, RuntimeError> {
+    let table = document.as_table_mut().ok_or(RuntimeError::InvalidPolicy)?;
+    table.remove("identity");
+    let Some(section) = table.remove("host_remedies") else {
+        return Ok(HostRemedies::default());
+    };
+    if !section.is_table() {
+        return Err(RuntimeError::InvalidPolicy);
+    }
+    let remedies: HostRemedies = section
+        .try_into()
+        .map_err(|_| RuntimeError::InvalidPolicy)?;
+    let mut seen = std::collections::HashSet::new();
+    for name in &remedies.accept_narrowing {
+        if !valid_tool_name(name) || !seen.insert(name) {
+            return Err(RuntimeError::InvalidPolicy);
+        }
+    }
+    Ok(remedies)
 }
 
 #[derive(Deserialize)]
@@ -64,18 +99,27 @@ struct Call {
     tool_kind: String,
     tool_name: String,
     arguments: Value,
+    execute_as: Option<String>,
     runtime: String,
 }
 async fn evaluate(input: Request) -> Result<Value, RuntimeError> {
     let call = &input.request;
-    if input.version != 6
+    if input.version != 7
         || call.root_id.is_empty()
         || call.invocation_id.is_empty()
         || call.agent_id.is_empty()
         || call.runtime != "cma"
         || !call.arguments.is_object()
+        || call.arguments.get("_as").is_some()
+        || call.execute_as.as_ref().is_some_and(|kind| {
+            call.tool_kind != "custom" || !matches!(kind.as_str(), "member" | "service")
+        })
     {
         return Err(RuntimeError::InvalidRequest);
+    }
+    let mut arguments = call.arguments.clone();
+    if let Some(kind) = &call.execute_as {
+        arguments["_as"] = json!(kind);
     }
     let tool = match call.tool_kind.as_str() {
         "builtin" => format!("host/cma/{}", call.tool_name),
@@ -94,6 +138,16 @@ async fn evaluate(input: Request) -> Result<Value, RuntimeError> {
     // Stateful labels may originate only at application-owned result boundaries.
     let mut document: toml::Value =
         toml::from_str(&input.policy).map_err(|_| RuntimeError::InvalidPolicy)?;
+    let remedies = take_host_config(&mut document)?;
+    if !remedies
+        .accept_narrowing
+        .iter()
+        .all(|name| input.custom_tools.contains(name))
+    {
+        return Err(RuntimeError::InvalidPolicy);
+    }
+    let accept_narrowing =
+        call.tool_kind == "custom" && remedies.accept_narrowing.contains(&call.tool_name);
     let policy = document.get("policy").ok_or(RuntimeError::InvalidPolicy)?;
     if let Some(deployment) = policy.get("deployment") {
         if deployment
@@ -122,7 +176,9 @@ async fn evaluate(input: Request) -> Result<Value, RuntimeError> {
         for tool in tools {
             let stateful_custom = input.database.is_some()
                 && input.custom_tools.iter().any(|name| {
-                    tool.get("name").and_then(toml::Value::as_str)
+                    tool.get("name")
+                        .and_then(toml::Value::as_str)
+                        .map(|name| name.split('(').next().unwrap_or(name))
                         == Some(format!("host/cma-custom/{name}").as_str())
                 });
             if !stateful_custom
@@ -277,7 +333,17 @@ async fn evaluate(input: Request) -> Result<Value, RuntimeError> {
         Config::load_from(config_file.path(), &[]).map_err(|_| RuntimeError::InvalidPolicy)?;
     drop(config_file);
     if let Some(database) = &input.database {
-        return persistence::evaluate(&input, config, database, tool, fingerprint, authority).await;
+        return persistence::evaluate(
+            &input,
+            config,
+            database,
+            tool,
+            fingerprint,
+            authority,
+            &arguments,
+            accept_narrowing,
+        )
+        .await;
     }
     let store =
         Arc::new(LogStore::open(Backend::Memory).map_err(|_| RuntimeError::RuntimeUnavailable)?);
@@ -308,7 +374,7 @@ async fn evaluate(input: Request) -> Result<Value, RuntimeError> {
             call: ProposedCall {
                 tool: tool.clone(),
                 cwd: None,
-                arguments: serde_json::value::to_raw_value(&call.arguments)
+                arguments: serde_json::value::to_raw_value(&arguments)
                     .map_err(|_| RuntimeError::InvalidRequest)?,
             },
             call_id: Some(call.invocation_id.clone()),
@@ -375,7 +441,7 @@ async fn evaluate(input: Request) -> Result<Value, RuntimeError> {
                             && serde_json::from_str::<Value>(authorized.arguments.get())
                                 .ok()
                                 .as_ref()
-                                == Some(&call.arguments) =>
+                                == Some(&arguments) =>
                     {
                         json!({"decision":"allow","reason":null})
                     }
@@ -401,7 +467,7 @@ async fn evaluate(input: Request) -> Result<Value, RuntimeError> {
         let proposed = ProposedCall {
             tool,
             cwd: None,
-            arguments: serde_json::value::to_raw_value(&call.arguments)
+            arguments: serde_json::value::to_raw_value(&arguments)
                 .map_err(|_| RuntimeError::InvalidRequest)?,
         };
         // A native remedy releases permission; re-proposal binds the host call ID
@@ -466,6 +532,10 @@ async fn evaluate(input: Request) -> Result<Value, RuntimeError> {
 }
 #[tokio::main]
 async fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--select-identity") {
+        println!("{}", select::response(io::stdin().lock()));
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--annotate-blocked") {
         // Constant annotation, not an allow/deny decision or a tool-name rule.
         let mut ignored = String::new();
@@ -482,12 +552,12 @@ async fn main() {
     let response = match io::stdin().take(2 * 1024 * 1024).read_to_string(&mut body) {
         Ok(_) => match serde_json::from_str::<Request>(&body) {
             Ok(input) => match evaluate(input).await {
-                Ok(decision) => json!({"version":6,"result":decision}),
-                Err(code) => json!({"version":6,"error":code}),
+                Ok(decision) => json!({"version":7,"result":decision}),
+                Err(code) => json!({"version":7,"error":code}),
             },
-            Err(_) => json!({"version":6,"error":RuntimeError::InvalidRequest}),
+            Err(_) => json!({"version":7,"error":RuntimeError::InvalidRequest}),
         },
-        Err(_) => json!({"version":6,"error":RuntimeError::InvalidRequest}),
+        Err(_) => json!({"version":7,"error":RuntimeError::InvalidRequest}),
     };
     println!("{response}");
 }
@@ -498,7 +568,7 @@ mod tests {
     const POLICY: &str = include_str!("../tests/baseline.toml");
     fn input(policy: &str, name: &str) -> Request {
         Request {
-            version: 6,
+            version: 7,
             policy: policy.into(),
             resolve: None,
             custom_tools: vec![],
@@ -513,6 +583,7 @@ mod tests {
                 tool_name: name.into(),
                 arguments: json!({}),
                 runtime: "cma".into(),
+                execute_as: None,
             },
         }
     }
@@ -530,6 +601,138 @@ mod tests {
         request.request.tool_kind = "custom".into();
         request.custom_tools = vec!["text_metrics".into()];
         request
+    }
+    #[tokio::test]
+    async fn invalid_host_remedies_are_policy_errors() {
+        for declaration in [
+            "host_remedies = []",
+            "[host_remedies]\nunknown = []",
+            "[host_remedies]\naccept_narrowing = 'text_metrics'",
+            "[host_remedies]\naccept_narrowing = [4]",
+            "[host_remedies]\naccept_narrowing = ['*']",
+            "[host_remedies]\naccept_narrowing = ['host/cma-custom/text_metrics']",
+            "[host_remedies]\naccept_narrowing = ['text_metrics', 'text_metrics']",
+        ] {
+            let policy = format!("{declaration}\n{POLICY}");
+            assert_eq!(
+                evaluate(custom_input(&policy)).await,
+                Err(RuntimeError::InvalidPolicy)
+            );
+            let selection = json!({"version":1,"policy":policy,"tool_name":"text_metrics",
+                                   "arguments":{},"candidates":["member"]});
+            assert_eq!(
+                select::response(selection.to_string().as_bytes())["error"],
+                "invalid_policy"
+            );
+        }
+        let unknown = format!("[host_remedies]\naccept_narrowing = ['unregistered']\n{POLICY}");
+        assert_eq!(
+            evaluate(custom_input(&unknown)).await,
+            Err(RuntimeError::InvalidPolicy)
+        );
+    }
+    fn identity_input(database: &std::path::Path, kind: Option<&str>, name: &str) -> Request {
+        let mut request = custom_input(include_str!("../tests/execute-as.toml"));
+        request.database = Some(database.to_string_lossy().into());
+        request.custom_tools = vec!["t".into(), "read".into()];
+        request.request.tool_name = name.into();
+        request.request.execute_as = kind.map(str::to_owned);
+        request
+    }
+    #[tokio::test]
+    async fn execution_identity_selects_contracts_and_rejects_forgery() {
+        let directory = tempfile::tempdir().unwrap();
+        for (kind, expected) in [
+            (Some("member"), "allow"),
+            (Some("service"), "human_review"),
+            (None, "deny"),
+        ] {
+            let path = directory.path().join(expected);
+            assert_eq!(
+                evaluate(identity_input(&path, kind, "t")).await.unwrap()["decision"],
+                expected
+            );
+        }
+        for invalid in ["forged", "builtin", "unknown", "version"] {
+            let mut request = identity_input(&directory.path().join(invalid), Some("service"), "t");
+            match invalid {
+                "forged" => request.request.arguments = json!({"_as":"member"}),
+                "builtin" => request.request.tool_kind = "builtin".into(),
+                "unknown" => request.request.execute_as = Some("other".into()),
+                "version" => request.version = 6,
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                evaluate(request).await.unwrap_err(),
+                RuntimeError::InvalidRequest
+            );
+        }
+    }
+    #[tokio::test]
+    async fn execution_identity_review_and_result_reopen_exact_sqlite_call() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("review.sqlite");
+        let review = evaluate(identity_input(&path, Some("service"), "t"))
+            .await
+            .unwrap();
+        let resolving = || {
+            let mut request = identity_input(&path, Some("service"), "t");
+            request.resolve = Some(Resolution {
+                fingerprint: review["review"]["fingerprint"].as_str().unwrap().into(),
+                authority: "user".into(),
+                ruling: Ruling::Approve,
+            });
+            request
+        };
+        let mut changed = resolving();
+        changed.request.execute_as = Some("member".into());
+        assert_eq!(
+            evaluate(changed).await.unwrap_err(),
+            RuntimeError::StaleReview
+        );
+        let allowed = evaluate(resolving()).await.unwrap();
+        assert_eq!(allowed["decision"], "allow");
+        let member = evaluate(identity_input(
+            &directory.path().join("member.sqlite"),
+            Some("member"),
+            "t",
+        ))
+        .await
+        .unwrap();
+        assert_ne!(allowed["fingerprint"], member["fingerprint"]);
+        let mut result = resolving();
+        result.authorization = Some(allowed["fingerprint"].as_str().unwrap().into());
+        result.result = Some(ToolResult {
+            text: "done".into(),
+            is_error: false,
+        });
+        assert_eq!(
+            evaluate(result).await.unwrap(),
+            json!({"decision":"deliver","text":"done"})
+        );
+    }
+    #[tokio::test]
+    async fn execution_identity_selector_supports_native_output_sanitizer() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sanitized.sqlite");
+        let allowed = evaluate(identity_input(&path, Some("service"), "read"))
+            .await
+            .unwrap();
+        assert_eq!(allowed["decision"], "allow");
+        let mut result = identity_input(&path, Some("service"), "read");
+        result.authorization = Some(allowed["fingerprint"].as_str().unwrap().into());
+        result.result = Some(ToolResult {
+            text: "Contact alex@example.com".into(),
+            is_error: false,
+        });
+        let admitted = evaluate(result).await.unwrap();
+        assert_eq!(admitted["decision"], "deliver");
+        assert!(
+            !admitted["text"]
+                .as_str()
+                .unwrap()
+                .contains("alex@example.com")
+        );
     }
     #[tokio::test]
     async fn custom_result_reconstructs_only_its_exact_authorized_dispatch() {

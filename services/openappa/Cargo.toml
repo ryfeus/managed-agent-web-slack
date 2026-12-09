@@ -6,7 +6,9 @@ edition = "2024"
 [dependencies]
 # scripts/prepare_openappa.py verifies the exact revision and applies one API visibility patch.
 appa = { path = "upstream/appa-runtime", default-features = false }
+appa-engine = { path = "upstream/appa-engine" }
 appa-eventlog = { path = "upstream/appa-eventlog" }
+appa-policy = { path = "upstream/appa-policy" }
 appa-runtime-api = { path = "upstream/appa-runtime-api" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

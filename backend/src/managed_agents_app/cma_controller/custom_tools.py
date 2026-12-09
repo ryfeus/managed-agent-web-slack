@@ -6,9 +6,12 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
+
+if TYPE_CHECKING:
+    from managed_agents_app.cma_controller.composio import ComposioPort
 
 MAX_TOOL_BYTES = 65536
 TOOL_TIMEOUT_SECONDS = 10.0
@@ -18,13 +21,23 @@ CONTROL_ERRORS = {
     "invalid-arguments": "The custom tool arguments are invalid.",
     "denied": "Denied by OpenAPPA policy.",
     "cancelled": "Task cancelled by user.",
+    "connection-required": "The required account is not connected.",
 }
+
+
+@dataclass(frozen=True)
+class ExecutionIdentity:
+    kind: Literal["member", "service"]
+    composio_user_id: str
+    connected_account_id: str
 
 
 @dataclass(frozen=True)
 class ToolContext:
     invocation_id: str
     deadline: float  # asyncio loop's monotonic clock
+    identity: ExecutionIdentity | None = None
+    provenance: str | None = None
 
 
 @dataclass(frozen=True)
@@ -43,6 +56,7 @@ class RegisteredTool:
     name: str
     input_model: type[BaseModel]
     handler: Callable[[BaseModel, ToolContext], Awaitable[ToolResult]]
+    toolkit: str | None = None
 
 
 class InvalidToolCall(ValueError):
@@ -62,6 +76,12 @@ class CustomToolRegistry:
                 or tool.name.startswith(("mcp__", "ant__"))
                 or tool.name in self._tools
                 or tool.input_model.model_config.get("extra") != "forbid"
+                or "_as" in tool.input_model.model_fields
+                or any(
+                    field.alias == "_as" or field.validation_alias == "_as"
+                    for field in tool.input_model.model_fields.values()
+                )
+                or (tool.toolkit is not None and not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", tool.toolkit))
             ):
                 raise ValueError("Invalid custom tool registration")
             self._tools[tool.name] = tool
@@ -77,6 +97,7 @@ class CustomToolRegistry:
         try:
             if (
                 not isinstance(arguments, dict)
+                or "_as" in arguments
                 or len(json.dumps(arguments, ensure_ascii=False, allow_nan=False).encode("utf-8"))
                 > MAX_TOOL_BYTES
             ):
@@ -127,7 +148,11 @@ async def demo_publish_report(arguments: BaseModel, context: ToolContext) -> Too
     )
 
 
-def default_custom_tools() -> CustomToolRegistry:
+def default_custom_tools(composio: ComposioPort | None = None) -> CustomToolRegistry:
+    from managed_agents_app.cma_controller.acme_tools import acme_tools
+    from managed_agents_app.cma_controller.composio import UnavailableComposio
+
+    port = composio or UnavailableComposio()
     return CustomToolRegistry(
         (
             RegisteredTool("text_metrics", TextMetricsInput, text_metrics),
@@ -135,5 +160,6 @@ def default_custom_tools() -> CustomToolRegistry:
             RegisteredTool("demo_read_contact_report", EmptyInput, demo_read_report),
             RegisteredTool("demo_prepare_release", EmptyInput, demo_prepare_release),
             RegisteredTool("demo_publish_report", PublishReportInput, demo_publish_report),
+            *acme_tools(port),
         )
     )

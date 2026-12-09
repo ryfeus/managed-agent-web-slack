@@ -8,6 +8,7 @@ from psycopg.errors import UniqueViolation
 
 from managed_agents_app.config import AppConfig
 from managed_agents_app.db.connection import connect, with_dsql_retry
+from managed_agents_app.policy.models import PolicyError
 
 
 class ControllerIdentityConflict(ValueError):
@@ -78,6 +79,28 @@ class CmaControllerRepository:
         with connect(self.config, self.role) as conn, conn.cursor() as cur:
             cur.execute("SELECT * FROM cma_contexts WHERE context_id = %s", (context_id,))
             return cur.fetchone()
+
+    def thread_policy_binding(self, context_id: str, creation_message_id: str) -> str | None:
+        with connect(self.config, self.role) as conn:
+            rows = conn.execute(
+                "SELECT initial_policy_digest FROM agent_threads WHERE context_id = %s", (context_id,)
+            ).fetchall()
+            if len(rows) == 1:
+                digest = rows[0]["initial_policy_digest"]
+                return str(digest) if digest is not None else None
+            if rows:
+                raise PolicyError("policy-owner-unavailable")
+            # A first-turn wakeup can beat bind_context after durable A2A admission.
+            if (
+                creation_message_id.startswith("slack:event:")
+                and conn.execute(
+                    "SELECT 1 FROM agent_tasks a JOIN agent_threads t ON a.thread_id = t.thread_id "
+                    "WHERE a.client_message_id = %s AND t.initial_policy_digest IS NOT NULL LIMIT 1",
+                    (creation_message_id,),
+                ).fetchone()
+            ):
+                raise PolicyError("policy-owner-unavailable")
+            return None
 
     def create_task(
         self,

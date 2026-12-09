@@ -73,3 +73,13 @@ variable "openappa_timeout_seconds" {
     error_message = "OpenAPPA timeout must be greater than zero and at most 30 seconds."
   }
 }
+
+variable "acme_demo" {
+  description = "Private Slack origin and Google Doc used by the optional Acme example."
+  type = object({
+    team_id     = string
+    channel_id  = string
+    document_id = string
+  })
+  default = null
+}

@@ -171,6 +171,7 @@ def test_sync_secrets_includes_web_credentials(monkeypatch) -> None:
         name: {"value": f"arn:aws:secretsmanager:us-west-2:123456789012:secret:{name}"}
         for name in (
             "anthropic_api_key_secret_arn",
+            "composio_api_key_secret_arn",
             "anthropic_webhook_signing_key_secret_arn",
             "slack_signing_secret_arn",
             "slack_bot_token_secret_arn",
@@ -183,6 +184,7 @@ def test_sync_secrets_includes_web_credentials(monkeypatch) -> None:
     )
     monkeypatch.setattr(operations.boto3, "client", lambda *_args, **_kwargs: client)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "anthropic")
+    monkeypatch.setenv("COMPOSIO_API_KEY", "composio")
     monkeypatch.setenv("ANTHROPIC_WEBHOOK_SIGNING_KEY", "webhook")
     monkeypatch.setenv("SLACK_SIGNING_SECRET", "slack-signing")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "slack-token")
@@ -193,6 +195,7 @@ def test_sync_secrets_includes_web_credentials(monkeypatch) -> None:
 
     assert {secret_id.rsplit(":", 1)[-1] for secret_id, _ in client.values} == {
         "anthropic_api_key_secret_arn",
+        "composio_api_key_secret_arn",
         "anthropic_webhook_signing_key_secret_arn",
         "slack_signing_secret_arn",
         "slack_bot_token_secret_arn",

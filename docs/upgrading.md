@@ -87,8 +87,7 @@ connectivity. Existing authentication secrets remain in Secrets Manager.
 
 This update adds application-owned custom tools, native SQLite/S3 policy state,
 and exact admitted-output delivery. Upgrade the application and native helper
-together to protocol **6**; intermediate protocol 5 artifacts are not a required
-public upgrade checkpoint.
+together to protocol **7**.
 
 1. Stop new admission, drain or explicitly cancel active Tasks, and pause input,
    scheduler and reconciliation consumers/triggers. Settle pending reviews and
@@ -97,14 +96,14 @@ public upgrade checkpoint.
 2. Preserve the installation's genuine CMA lock, resource identities, Terraform
    backend and secrets. The repository lock records the originating workspace's
    agent version 4; it is not a replacement for another installation's lock.
-   Review `npm run cma:plan` for `text_metrics` and the four synthetic `demo_*`
-   tools. Reconcile through the CLI; never fabricate IDs or edit lock fields.
+   Review `npm run cma:plan` for `text_metrics`, the four synthetic `demo_*`
+   tools and the four Acme Docs and Slack tools. Reconcile through the CLI; never fabricate IDs or edit lock fields.
 3. After verifying account identity and exporting concrete credentials, apply
-   migrations **013, 014 and 015** in order with `npm run db:migrate`. They add
+   migrations **013, 014, 015, 016 and 019** in order with `npm run db:migrate`. They add
    custom execution metadata, context checkpoint metadata and admitted-result
-   references. DSQL retains metadata only; raw/admitted bodies and native SQLite
+   references, connection mappings and the initial thread policy digest. DSQL retains metadata only; raw/admitted bodies and native SQLite
    snapshots stay in private object storage. No transcript migration occurs.
-4. Build matching Python/native protocol 6 artifacts and review
+4. Build matching Python/native protocol 7 artifacts and review
    `npm run deploy:plan`. The scheduler gains access to `policy/*` in the existing
    private bucket and a custom-tool hold alarm; no new storage service is needed.
    The normal explicit deployment updates CMA before AWS, so keep admission and

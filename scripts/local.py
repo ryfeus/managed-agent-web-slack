@@ -44,6 +44,9 @@ def local_env(ports: dict[str, int]) -> dict[str, str]:
             "AWS_EC2_METADATA_DISABLED": "true",
             "DATABASE_URL": f"postgresql://managed_agents:managed_agents@127.0.0.1:{ports['postgres']}/managed_agents_e2e",
             "CLAUDE_AGENT_ID": "agent_e2e",
+            "ACME_DEMO": json.dumps(
+                {"team_id": "T001", "channel_id": "CACCTACME", "document_id": "acme-rollout-doc"}
+            ),
             "CLAUDE_AGENT_VERSION": "1",
             "CLAUDE_ENVIRONMENT_ID": "env_e2e",
             "WEB_ACCESS_TOKEN": "e2e-access-token",
